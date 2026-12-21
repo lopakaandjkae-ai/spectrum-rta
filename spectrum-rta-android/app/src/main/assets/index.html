@@ -1,0 +1,135 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2b3032"><link rel="manifest" href="manifest.json"><title>Spectrum RTA</title>
+<style>
+*{box-sizing:border-box;margin:0}html,body{height:100%}
+body{background:#2b3032;color:#e8ecec;font-family:Roboto,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header,footer{background:#3a4144;display:flex;align-items:center;gap:8px;padding:8px 12px}
+header{justify-content:space-between;flex-wrap:wrap}b{font-variant-numeric:tabular-nums}
+#meter{display:flex;align-items:baseline;gap:16px;padding:6px 14px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+#db{font-size:clamp(40px,11vmin,88px);font-weight:300;min-width:3.2em}
+#loud{font-size:clamp(20px,5vmin,34px);color:#ffd45c}
+canvas{flex:1;min-height:0;width:100%;touch-action:none}
+footer{overflow-x:auto}
+button{background:#50585c;color:#fff;border:0;border-radius:4px;padding:5px 10px;min-width:68px;min-height:46px;font:15px inherit;flex:1 0 auto}
+button small{display:block;font-size:11px;color:#c3cbce}
+#start{position:fixed;inset:35% 15% auto;min-height:80px;font-size:20px;background:#2f7d86}
+@media (orientation:landscape){
+body{display:grid;grid-template-columns:150px minmax(0,1fr) 156px;grid-template-rows:auto minmax(0,1fr)}
+header{grid-column:1/-1;padding:4px 12px}
+#meter{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:12px;padding:8px 10px;overflow:auto}
+#db{font-size:44px}#loud{font-size:22px}
+canvas{width:100%;height:100%;min-width:0;min-height:0}
+footer{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:minmax(40px,1fr);gap:4px;padding:4px;overflow-y:auto}
+footer button{min-width:0;min-height:40px;padding:2px;font-size:14px}
+}
+</style></head><body>
+<header><span>Peak band <b id="pb">–</b></span><span id="msg">Phone microphone, uncalibrated</span><span>Max level <b id="mx">–</b></span></header>
+<div id="meter"><div><span id="db">–</span> <span id="unit">dBA</span></div><div>Loudest now<br><b id="loud">–</b></div><div id="cur"></div></div>
+<canvas id="c"></canvas>
+<footer id="bar"></footer>
+<button id="start">Tap to start the microphone</button>
+<script>
+const $=id=>document.getElementById(id);
+const opts={Weighting:['A','B','C','Z'],Bands:['1/6','1/12','1/24','1/3'],'FFT size':[8192,16384,32768,4096],Average:['Fast','Slow','Off'],Peaks:['Hold','Auto','Off'],Feedback:['Medium','High','Low','Off']};
+let saved={};try{saved=JSON.parse(localStorage.rta)||{}}catch(e){}
+const S={};for(const k in opts)S[k]=opts[k].includes(saved[k])?saved[k]:opts[k][0];
+let cal=Number.isFinite(saved.cal)?saved.cal:100;
+const save=()=>{try{localStorage.rta=JSON.stringify({...S,cal})}catch(e){}};
+let tracks=[],ac,an,buf,N,win,wsum,weight,bands=[],avg,peak=[],peakT=[],paused=false,lvl=0,max=-999,last=0,cursor=null,tick=0;
+
+function gain(f,t){if(t==='Z')return 1;const a=f*f,h=12194**2,l=20.6**2;let r,o;
+if(t==='A'){r=h*a*a/((a+l)*Math.sqrt((a+107.7**2)*(a+737.9**2))*(a+h));o=2}
+else if(t==='B'){r=h*a*f/((a+l)*Math.sqrt(a+158.5**2)*(a+h));o=.17}
+else{r=h*a/((a+l)*(a+h));o=.06}
+return r*r*10**(o/10)}
+
+function setup(){N=+S['FFT size'];if(an)an.fftSize=N;buf=new Float32Array(N);win=new Float32Array(N);wsum=0;
+for(let i=0;i<N;i++){win[i]=.5-.5*Math.cos(2*Math.PI*i/N);wsum+=win[i]**2}
+const sr=ac?ac.sampleRate:48000;weight=new Float32Array(N/2);for(let i=1;i<N/2;i++)weight[i]=gain(i*sr/N,S.Weighting);
+const n=+S.Bands.split('/')[1];bands=[];
+for(let k=-6*n;k<=5*n;k++){const f=1000*2**(k/n),lo=f*2**(-.5/n),hi=f*2**(.5/n);if(f>=20&&lo<sr/2)bands.push({f,lo,hi})}
+avg=new Float64Array(bands.length);reset()}
+function reset(){tracks=[];peak=bands.map(()=>0);peakT=bands.map(()=>0);max=-999}
+
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j|=b;if(i<j){const t=re[i];re[i]=re[j];re[j]=t}}
+for(let s=2;s<=n;s*=2){const a=-2*Math.PI/s,wr=Math.cos(a),wi=Math.sin(a);for(let i=0;i<n;i+=s){let cr=1,ci=0;for(let k=0;k<s/2;k++){const p=i+k,q=p+s/2,tr=re[q]*cr-im[q]*ci,ti=re[q]*ci+im[q]*cr;re[q]=re[p]-tr;im[q]=im[p]-ti;re[p]+=tr;im[p]+=ti;const c=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=c}}}}
+
+// prominence in dB, seconds before amber, seconds before red
+const SENS={Low:[24,.5,2],Medium:[18,.35,1.2],High:[14,.25,.8]};
+function detect(R,df,now){const s=SENS[S.Feedback];if(!s){tracks=[];return}
+const n=R.length,sum=new Float64Array(n+1);for(let i=0;i<n;i++)sum[i+1]=sum[i]+R[i];
+const found=[];
+for(let i=Math.ceil(60/df);i<Math.min(n-4,16000/df);i++){const p=R[i];if(p<=R[i-1]||p<R[i+1]||10*Math.log10(p+1e-20)<-60)continue;
+const w=Math.max(20,Math.round(i*.12)),a=Math.max(1,i-w),b=Math.min(n,i+w+1);
+const floor=(sum[b]-sum[a]-(sum[i+4]-sum[i-3]))/(b-a-7);
+if(10*Math.log10(p/(floor+1e-20))<s[0])continue;
+// a strong tone at half or a third of this pitch means it is a harmonic, as in voices and instruments
+if([2,3].some(h=>{const j=Math.round(i/h);return Math.max(R[j-1],R[j],R[j+1])>p*.3}))continue;
+const [x,y,z]=[R[i-1],p,R[i+1]].map(v=>Math.log(v+1e-20));
+found.push({f:(i+(x-z)/(2*(x-2*y+z)||1))*df,L:db((R[i-1]+p+R[i+1])/1.5)})}
+found.sort((a,b)=>b.L-a.L);
+for(const c of found.slice(0,5)){let t=tracks.find(t=>Math.abs(t.f-c.f)<Math.max(2*df,t.f*.02));
+if(!t)tracks.push(t={start:now,hist:[],state:0,hold:0});
+t.f=c.f;t.L=c.L;t.seen=now;t.hist.push([now,c.L]);while(now-t.hist[0][0]>1000)t.hist.shift();
+const age=(now-t.start)/1000,rise=c.L-t.hist[0][1];
+if(age>s[2]&&rise>-3){t.state=2;t.hold=now+5000}
+else if(t.state<2&&age>s[1]&&(rise>3||age>s[2]/2))t.state=1}
+tracks=tracks.filter(t=>now-t.seen<250||now<t.hold)}
+function alerts(g,X,T,B,H,W){const list=tracks.filter(t=>t.state).sort((a,b)=>b.state-a.state||b.L-a.L).slice(0,3);
+list.forEach((t,i)=>{const red=t.state===2,x=X(t.f),x0=X(t.f*2**(-1/12)),x1=X(t.f*2**(1/12));
+g.fillStyle=red?'rgba(255,60,60,.35)':'rgba(255,180,30,.28)';g.fillRect(x0,T,x1-x0,H-B-T);
+g.fillStyle=red?'#ff5252':'#ffb41e';g.fillRect(x-1,T,2,H-B-T);
+const text=(red?'Feedback ':'Building ')+hz(t.f);g.font='bold 15px Roboto,sans-serif';
+const w=g.measureText(text).width+12,left=Math.max(44,Math.min(W-w-10,x-w/2)),top=T+40+i*28;
+g.fillRect(left,top,w,24);g.fillStyle='#101314';g.textAlign='left';g.fillText(text,left+6,top+17)})}
+const db=p=>10*Math.log10(p+1e-20)+cal;
+const hz=f=>f<1000?f.toFixed(0)+' Hz':(f/1000).toFixed(2)+' kHz';
+function analyse(now){an.getFloatTimeDomainData(buf);const re=Float64Array.from(buf,(v,i)=>v*win[i]),im=new Float64Array(N);fft(re,im);
+const df=ac.sampleRate/N,P=new Float64Array(N/2);let total=0,top=1;const R=new Float64Array(N/2);
+for(let i=1;i<N/2;i++){R[i]=4*(re[i]**2+im[i]**2)/(N*wsum);P[i]=R[i]*weight[i];total+=P[i];if(i*df>=20&&P[i]>P[top])top=i}
+detect(R,df,now);
+const dt=Math.min((now-last)/1000,.5);last=now;
+const tau=S.Average==='Slow'?1:S.Average==='Fast'?.125:0,k=tau?1-Math.exp(-dt/tau):1;
+lvl+=(total-lvl)*k;const L=db(lvl);if(L>max)max=L;
+let best=0;bands.forEach((b,j)=>{let s=0;for(let i=Math.max(1,Math.floor(b.lo/df));i<=Math.ceil(b.hi/df)&&i<N/2;i++){const o=Math.min(b.hi,(i+.5)*df)-Math.max(b.lo,(i-.5)*df);if(o>0)s+=P[i]*o/df}
+avg[j]+=(s-avg[j])*k;if(avg[j]>avg[best])best=j;
+if(avg[j]>=peak[j]){peak[j]=avg[j];peakT[j]=now}else if(S.Peaks==='Auto'&&now-peakT[j]>2000)peak[j]*=10**(-1.2*dt)});
+if(++tick%6===0){const [a,m,c]=[P[top-1],P[top],P[top+1]].map(v=>Math.log(v+1e-20));const d=(a-c)/(2*(a-2*m+c))||0;
+$('db').textContent=L.toFixed(1);$('loud').textContent=db(total)>cal-85?hz((top+d)*df):'–';
+$('pb').textContent=hz(bands[best].f);$('mx').textContent=max.toFixed(1)+' dB'}}
+
+const cv=$('c'),g=cv.getContext('2d');
+function draw(){const r=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;if(cv.width!==Math.round(W*r)||cv.height!==Math.round(H*r)){cv.width=Math.round(W*r);cv.height=Math.round(H*r)}
+g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,W,H);
+const L=44,R=10,T=10,B=26,hi=Math.ceil(cal/6)*6,lo=hi-96,fa=Math.log(20),fb=Math.log(22000);
+const X=f=>L+(Math.log(f)-fa)/(fb-fa)*(W-L-R),Y=v=>T+(hi-Math.max(lo,Math.min(hi,v)))/96*(H-T-B);
+g.strokeStyle='#454c4f';g.fillStyle='#b9c1c4';g.font='12px Roboto,sans-serif';g.lineWidth=1;g.beginPath();
+g.textAlign='right';for(let v=hi;v>=lo;v-=6){g.moveTo(L,Y(v));g.lineTo(W-R,Y(v));if(H>260||(hi-v)%12===0)g.fillText(v,L-6,Y(v)+4)}
+g.textAlign='center';[31.5,63,125,250,500,1000,2000,4000,8000,16000].forEach(f=>{g.moveTo(X(f),T);g.lineTo(X(f),H-B);g.fillText(f<1000?f:f/1000+'k',X(f),H-8)});g.stroke();
+const area=(arr,fill,line)=>{g.beginPath();g.moveTo(X(Math.max(20,bands[0].f)),H-B);bands.forEach((b,j)=>g.lineTo(X(Math.min(22000,b.f)),Y(db(arr[j]))));g.lineTo(X(Math.min(22000,bands.at(-1).f)),H-B);g.fillStyle=fill;g.fill();g.strokeStyle=line;g.stroke()};
+if(S.Peaks!=='Off')area(peak,'rgba(200,205,208,.28)','#aab2b5');
+const gr=g.createLinearGradient(L,0,W,0);['#c98fae','#c99595','#d3c394','#c9d394','#97cf97','#93cdc9','#959bcf','#c995c9'].forEach((c,i)=>gr.addColorStop(i/7,c));
+area(avg,gr,'#eef');
+const mark=(f,v,col,text)=>{g.strokeStyle=g.fillStyle=col;g.beginPath();g.moveTo(X(f),T);g.lineTo(X(f),H-B);g.stroke();g.textAlign=X(f)>W/2?'right':'left';g.fillText(text+' '+hz(f)+'  '+v.toFixed(1)+' dB',X(f)+(X(f)>W/2?-5:5),T+(text==='Peak'?14:30))};
+if(S.Peaks!=='Off'){let m=0;peak.forEach((v,j)=>{if(v>peak[m])m=j});if(peak[m])mark(bands[m].f,db(peak[m]),'#ffd45c','Peak')}
+alerts(g,X,T,B,H,W);
+if(cursor!==null){const f=Math.exp(fa+(cursor-L)/(W-L-R)*(fb-fa));let m=0;bands.forEach((b,j)=>{if(Math.abs(Math.log(b.f/f))<Math.abs(Math.log(bands[m].f/f)))m=j});mark(bands[m].f,db(avg[m]),'#7fe3ff','Cursor')}}
+function loop(now){if(an&&!paused)analyse(now);draw();requestAnimationFrame(loop)}
+
+function button(label,value,fn){const b=document.createElement('button'),show=()=>b.innerHTML='<small>'+label+'</small>'+value();b.onclick=()=>{fn();save();document.querySelectorAll('footer button').forEach(x=>x.show())};b.show=show;show();$('bar').append(b)}
+button('Run',()=>paused?'Play':'Pause',()=>paused=!paused);
+for(const k in opts)button(k,()=>S[k],()=>{S[k]=opts[k][(opts[k].indexOf(S[k])+1)%opts[k].length];$('unit').textContent='dB'+S.Weighting;setup()});
+button('Calibrate',()=>'+1 dB',()=>{cal++;reset()});button('Calibrate',()=>'−1 dB',()=>{cal--;reset()});
+button('Peaks',()=>'Reset',reset);
+$('unit').textContent='dB'+S.Weighting;
+cv.onpointerdown=e=>cursor=cursor===null||Math.abs(e.offsetX-cursor)>20?e.offsetX:null;
+
+$('start').onclick=async()=>{try{
+const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+ac=new AudioContext();await ac.resume();an=ac.createAnalyser();ac.createMediaStreamSource(stream).connect(an);setup();last=performance.now();$('start').remove();
+navigator.wakeLock?.request('screen').catch(()=>{})}
+catch(e){$('msg').textContent='Microphone blocked. Open the https link in Chrome and allow the mic.'}};
+setup();requestAnimationFrame(loop);
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>

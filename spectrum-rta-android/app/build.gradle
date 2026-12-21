@@ -1,0 +1,7 @@
+plugins { id 'com.android.application' }
+android {
+  namespace 'com.spectrum.rta'
+  compileSdk 35
+  defaultConfig { applicationId 'com.spectrum.rta'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+  signingConfigs { debug { storeFile file('sign.p12'); storeType 'pkcs12'; storePassword 'android'; keyAlias 'key'; keyPassword 'android' } }
+}
