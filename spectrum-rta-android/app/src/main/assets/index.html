@@ -8,7 +8,7 @@ body{background:#2b3032;color:#e8ecec;font-family:Roboto,system-ui,sans-serif;di
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 #hd{display:flex;flex-wrap:wrap;gap:8px;padding:5px 8px;font-variant-numeric:tabular-nums}
 .pill{background:#3a4a52;border-radius:22px;padding:4px 15px;font-size:clamp(21px,3.4vmin,28px);color:#b9c1c4;white-space:nowrap}
-.pill b{color:#e8ecec;font-weight:500}#lv{background:#2c6c75}#lv b{font-size:clamp(26px,4.4vmin,38px);font-weight:700}
+.pill b{color:#e8ecec;font-weight:500}#lv{background:#2c6c75}#lv b{font-size:clamp(26px,4.4vmin,38px);font-weight:700;display:inline-block;min-width:2.7em;text-align:right}#fb b{display:inline-block;min-width:5.2em;color:#ff5252}
 .pill b#loud{color:#ffd45c}#curpill{display:none;color:#7fe3ff}#msg:empty{display:none}#msg{color:#ff9b9b}
 footer{background:#3a4144;display:flex;flex-wrap:wrap;gap:4px;padding:4px}
 button{background:#50585c;color:#fff;border:0;border-radius:4px;font-family:inherit;font-size:13px;line-height:1.25}
@@ -19,11 +19,10 @@ button small{display:block;font-size:10px;color:#c3cbce}
 #pop div,#pn div{min-width:90px;text-align:center;font-size:22px}#pop small,#pn small{display:block;font-size:11px;color:#b9c1c4}
 #start{position:fixed;inset:35% 15% auto;min-height:80px;font-size:20px;background:#2f7d86}
 #pn{right:auto;left:8px}#pn #pno{width:76px;font-size:18px}
-@media (orientation:landscape){footer{flex-wrap:nowrap;overflow-x:auto}footer button{min-width:62px;font-size:12px}}
+@media (orientation:landscape){footer{flex-wrap:nowrap;overflow-x:auto}footer button{min-width:0;padding:2px 1px;font-size:11px}footer button small{font-size:9px}}
 </style></head><body>
 <div id="hd"><span class="pill" id="lv"><b id="db">–</b> <span id="unit">dBA</span></span>
-<span class="pill">Loudest <b id="loud">–</b></span><span class="pill" id="pbp">Peak band <b id="pb">–</b></span>
-<span class="pill">Max <b id="mx">–</b> dB</span><span class="pill" id="curpill"></span><span class="pill" id="msg"></span></div>
+<span class="pill" id="fb">Feedback <b id="fbv"></b></span><span class="pill" id="curpill"></span></div>
 <div id="wrap"><canvas id="c"></canvas></div>
 <footer id="bar"></footer>
 <div id="pop"><button id="cm" aria-label="Lower calibration">−</button><div><small>Calibration</small><b id="cv">0 dB</b></div><button id="cp" aria-label="Raise calibration">+</button></div>
@@ -129,14 +128,18 @@ const mark=(f,v,col,text)=>{g.strokeStyle=g.fillStyle=col;g.beginPath();g.moveTo
 if(S.Peaks!=='Off')act.forEach(c=>{const pk=CH[c].peak;let m=0;pk.forEach((v,j)=>{if(v>pk[m])m=j});if(pk[m])mark(bands[m].f,db(pk[m]),both?COL[c]:'#ffd45c','Peak'+(both?' '+(c+1):''))});
 act.forEach(c=>{tracks=CH[c].tracks;aoff=c*84;atag=both?'Ch'+(c+1)+' ':'';alerts(g,X,T,B,H,W)});$('curpill').style.display=cursor===null?'none':'block';
 if(cursor!==null){const f=Math.exp(fa+(cursor-L)/(W-L-R)*(fb-fa));let m=0;bands.forEach((b,j)=>{if(Math.abs(Math.log(b.f/f))<Math.abs(Math.log(bands[m].f/f)))m=j});mark(bands[m].f,db(CH[act[0]].avg[m]),'#7fe3ff','Cursor')}}
-function pills(){const act=actv(),both=act.length>1,o=act.map(c=>CH[c].out||{db:'–',loud:'–',pb:'–',mx:'–'});
-$('pbp').style.display=both?'none':'';for(const k of ['db','loud','pb','mx'])$(k).innerHTML=both?o.map((v,i)=>'<span style="color:'+COL[act[i]]+'">'+v[k]+'</span>').join(' / '):o[0][k]}
+let fbL=null;
+function pills(now){const act=actv(),both=act.length>1,o=act.map(c=>CH[c].out||{db:'–'});
+$('db').innerHTML=both?o.map((v,i)=>'<span style="color:'+COL[act[i]]+'">'+v.db+'</span>').join(' / '):o[0].db;
+let best=null;for(const c of act)for(const t of CH[c].tracks||[])if(t.state===2&&now-t.seen<400&&(!best||t.L>best.L))best={f:t.f,L:t.L,c};
+if(best){fbL=best;fbL.t=now}else if(fbL&&now-fbL.t>10000)fbL=null;
+$('fbv').innerHTML=fbL?(both?'<span style="color:'+COL[fbL.c]+'">'+hz(fbL.f)+'</span>':hz(fbL.f)):''}
 function loop(now){if(CH[0].an&&!paused)for(const c of actv()){load(c);analyse(now);store(c)}
-if(++tick%6===0)pills();draw();requestAnimationFrame(loop)}
+if(++tick%6===0)pills(now);draw();requestAnimationFrame(loop)}
 
 function button(label,value,fn){const b=document.createElement('button'),show=()=>b.innerHTML='<small>'+label+'</small>'+value();b.onclick=()=>{fn();save();document.querySelectorAll('footer button').forEach(x=>x.show())};b.show=show;show();$('bar').append(b)}
 button('Run',()=>paused?'Play':'Pause',()=>paused=!paused);
-for(const k in opts)button(k==='Peaks'?'Peak mode':k,()=>S[k],()=>{S[k]=opts[k][(opts[k].indexOf(S[k])+1)%opts[k].length];$('unit').textContent='dB'+S.Weighting;setup()});
+for(const k in opts)button(({Peaks:'Peak hold',Weighting:'Weight'})[k]||k,()=>k==='Channels'&&nch<2?'1 input only':S[k],()=>{S[k]=opts[k][(opts[k].indexOf(S[k])+1)%opts[k].length];$('unit').textContent='dB'+S.Weighting;setup()});
 const fmt=v=>(v>0?'+':v<0?'−':'')+Math.abs(v)+' dB',refresh=()=>document.querySelectorAll('footer button').forEach(x=>x.show());
 button('Calibrate',()=>fmt(off),()=>$('pop').classList.toggle('on'));
 const nudge=d=>{off+=d;cal=100+off;$('cv').textContent=fmt(off);reset();save();refresh()};
@@ -157,9 +160,9 @@ const tr=stream.getAudioTracks()[0],sp=ac.createChannelSplitter(2);nch=Math.min(
 ac.createMediaStreamSource(stream).connect(sp);CH.forEach((o,i)=>{o.an=ac.createAnalyser();sp.connect(o.an,i)});
 devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
 ix=devs.findIndex(d=>d.deviceId===tr.getSettings().deviceId);inName=(devs[ix]?.label||'Default').slice(0,16);
-$('msg').textContent=nch<2?'Only 1 input found':'';setup();$('start')?.remove();refresh();
+setup();$('start')?.remove();refresh();
 navigator.wakeLock?.request('screen').catch(()=>{})}
-catch(e){$('msg').textContent='Microphone blocked. Open the https link in Chrome and allow the mic.'}}
+catch(e){inName='No mic access';refresh()}}
 $('start').onclick=()=>begin();
 setup();requestAnimationFrame(loop);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
